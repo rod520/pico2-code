@@ -60,7 +60,6 @@ pub const commands = [_]Command{
     .{ .name = "integral", .eigenmath_name = "integral", .kind = .f_var },
     .{ .name = "defint", .eigenmath_name = "defint", .kind = .defint },
     .{ .name = "roots", .eigenmath_name = "roots", .kind = .f_var },
-    .{ .name = "solve", .eigenmath_name = "roots", .kind = .f_var },
     .{ .name = "nroots", .eigenmath_name = "nroots", .kind = .f_var },
     .{ .name = "taylor", .eigenmath_name = "taylor", .kind = .taylor },
     .{ .name = "expand", .eigenmath_name = "", .kind = .evaluate },
@@ -68,6 +67,35 @@ pub const commands = [_]Command{
     .{ .name = "float", .eigenmath_name = "float", .kind = .f_only },
     .{ .name = "subst", .eigenmath_name = "eval", .kind = .subst },
 };
+
+/// Appends whatever closing brackets are missing, so `cas:diff(x^2,x` and
+/// `sin(2*(3+4` run instead of failing. Surplus or mismatched closers are left
+/// for Eigenmath to report. Falls back to the input if it would not fit.
+pub fn closeBrackets(input: []const u8, out: []u8) []const u8 {
+    var stack: [64]u8 = undefined;
+    var depth: usize = 0;
+    for (input) |byte| {
+        switch (byte) {
+            '(' => {
+                if (depth < stack.len) stack[depth] = ')';
+                depth += 1;
+            },
+            '[' => {
+                if (depth < stack.len) stack[depth] = ']';
+                depth += 1;
+            },
+            ')', ']' => if (depth > 0 and depth <= stack.len and stack[depth - 1] == byte) {
+                depth -= 1;
+            },
+            else => {},
+        }
+    }
+    if (depth == 0 or depth > stack.len or input.len + depth > out.len) return input;
+    @memcpy(out[0..input.len], input);
+    var i: usize = 0;
+    while (i < depth) : (i += 1) out[input.len + i] = stack[depth - 1 - i];
+    return out[0 .. input.len + depth];
+}
 
 pub fn isCasCommand(input: []const u8) bool {
     return std.mem.startsWith(u8, std.mem.trimStart(u8, input, " "), prefix);
@@ -90,6 +118,9 @@ pub fn translate(input: []const u8, out: []u8, diag: *Diagnostic) Error![]const 
     if (call.len < open + 2 or call[call.len - 1] != ')')
         return diag.set("missing closing )", .{});
     const inside = call[open + 1 .. call.len - 1];
+
+    if (std.mem.eql(u8, name, "solve") or std.mem.eql(u8, name, "polar"))
+        return diag.set("cas:{s} must be the whole line", .{name});
 
     const command = for (commands) |candidate| {
         if (std.mem.eql(u8, candidate.name, name)) break candidate;
@@ -135,6 +166,43 @@ pub fn translate(input: []const u8, out: []u8, diag: *Diagnostic) Error![]const 
     };
     ok catch return diag.set("input too long", .{});
     return writer.buffered();
+}
+
+/// Recognizes `cas:polar(expr)`; returns the expression.
+pub fn parsePolar(input: []const u8, diag: *Diagnostic) Error!?[]const u8 {
+    const trimmed = std.mem.trim(u8, input, " ");
+    if (!std.mem.startsWith(u8, trimmed, prefix)) return null;
+    const call = trimmed[prefix.len..];
+    const open = std.mem.indexOfScalar(u8, call, '(') orelse return null;
+    if (!std.mem.eql(u8, std.mem.trim(u8, call[0..open], " "), "polar")) return null;
+    if (call[call.len - 1] != ')') return diag.set("missing closing )", .{});
+    var args: [5][]const u8 = undefined;
+    const count = try splitArgs(call[open + 1 .. call.len - 1], &args, diag);
+    if (count != 1) return diag.set("cas:polar(z)", .{});
+    return args[0];
+}
+
+pub const SolveRequest = struct {
+    /// An equation `a = b` or an expression taken to equal 0.
+    expression: []const u8,
+    variable: []const u8,
+};
+
+/// Recognizes `cas:solve(equation[, x])`. Solving needs several Eigenmath
+/// runs, so it is not translated to one input line; see solve.zig.
+pub fn parseSolve(input: []const u8, diag: *Diagnostic) Error!?SolveRequest {
+    const trimmed = std.mem.trim(u8, input, " ");
+    if (!std.mem.startsWith(u8, trimmed, prefix)) return null;
+    const call = trimmed[prefix.len..];
+    const open = std.mem.indexOfScalar(u8, call, '(') orelse return null;
+    if (!std.mem.eql(u8, std.mem.trim(u8, call[0..open], " "), "solve")) return null;
+    if (call[call.len - 1] != ')') return diag.set("missing closing )", .{});
+    var args: [5][]const u8 = undefined;
+    const count = try splitArgs(call[open + 1 .. call.len - 1], &args, diag);
+    if (count > 2) return diag.set("cas:solve(equation, x)", .{});
+    const variable = if (count == 2) args[1] else "x";
+    try checkVariable(variable, diag);
+    return .{ .expression = args[0], .variable = variable };
 }
 
 /// Splits on top-level commas (not inside parentheses or brackets).
@@ -228,7 +296,11 @@ test "cas commands translate to eigenmath" {
     try expectTranslation("cas:taylor(sin(x))", "taylor(sin(x),x,5,0)");
     try expectTranslation("cas:taylor(exp(t),t,3,1)", "taylor(exp(t),t,3,1)");
     try expectTranslation("cas:defint(x^2,x,0,1)", "defint(x^2,x,0,1)");
-    try expectTranslation("cas:solve(x^2-4)", "roots(x^2-4,x)");
+    var diag: Diagnostic = .{};
+    const request = (try parseSolve("cas:solve(x^2=4)", &diag)).?;
+    try std.testing.expectEqualStrings("x^2=4", request.expression);
+    try std.testing.expectEqualStrings("x", request.variable);
+    try expectInvalid("cas:solve(x^2-4)", "whole line");
     try expectTranslation("cas:float(pi)", "float(pi)");
 }
 
@@ -268,8 +340,20 @@ test "translated commands evaluate" {
     try std.testing.expectEqualStrings("10", result.text());
     eigenmath.run(try translate("cas:expand((x+1)^3)", &out, &diag), &result);
     try std.testing.expectEqualStrings("x^3 + 3 x^2 + 3 x + 1", result.text());
-    eigenmath.run(try translate("cas:solve(x^2-4)", &out, &diag), &result);
+    eigenmath.run(try translate("cas:roots(x^2-4)", &out, &diag), &result);
     try std.testing.expectEqualStrings("(-2,2)", result.text());
     eigenmath.run(try translate("cas:defint(x^2,x,0,1)", &out, &diag), &result);
     try std.testing.expectEqualStrings("1/3", result.text());
+}
+
+test "missing closing brackets are added" {
+    var out: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("cas:diff(x^2,x)", closeBrackets("cas:diff(x^2,x", &out));
+    try std.testing.expectEqualStrings("sin(2*(3+4))", closeBrackets("sin(2*(3+4", &out));
+    try std.testing.expectEqualStrings("a[1]", closeBrackets("a[1", &out));
+    try std.testing.expectEqualStrings("f([1,(2)])", closeBrackets("f([1,(2", &out));
+    // balanced, empty and surplus closers are left alone
+    try std.testing.expectEqualStrings("(1+2)", closeBrackets("(1+2)", &out));
+    try std.testing.expectEqualStrings("", closeBrackets("", &out));
+    try std.testing.expectEqualStrings("1+2)", closeBrackets("1+2)", &out));
 }

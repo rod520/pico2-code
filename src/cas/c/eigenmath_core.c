@@ -357,6 +357,7 @@ extern int fcount;
 extern int expanding;
 extern int drawing;
 extern int interrupt;
+extern int em_poll(void);
 extern int shuntflag;
 extern int breakflag;
 extern int errorflag;
@@ -1983,7 +1984,7 @@ evalg(void)
 void
 eval_nib(struct atom *p)
 {
-	if (interrupt)
+	if (interrupt || em_poll())
 		stopf("interrupt");
 
 	// this is needed to prevent seg fault (STACKSIZE is greater than process stack)

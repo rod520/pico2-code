@@ -3,6 +3,33 @@
 #include "eigenmath_core.c"
 #include "em_shim.h"
 
+#include <time.h>
+
+static unsigned time_limit_ms = 5000;
+static clock_t deadline;
+static unsigned poll_count;
+static int timed_out;
+
+void
+em_set_time_limit_ms(unsigned ms)
+{
+	time_limit_ms = ms;
+}
+
+// Called by the core on every evaluation step; looks at the clock only now
+// and then.
+int
+em_poll(void)
+{
+	if (time_limit_ms == 0 || (++poll_count & 255) != 0)
+		return 0;
+	if (clock() > deadline) {
+		timed_out = 1;
+		return 1;
+	}
+	return 0;
+}
+
 static char *cap_out;
 static size_t cap_cap;
 static size_t cap_len;
@@ -94,6 +121,22 @@ run_quiet(const char *src)
 	run(buf);
 }
 
+static int angle_degrees;
+
+// cis(x) = cos(x) + i sin(x), in the current angle unit.
+static void
+define_cis(void)
+{
+	run_quiet(angle_degrees ? "cis(x)=exp(i*x*pi/180)\n" : "cis(x)=exp(i*x)\n");
+}
+
+void
+em_set_angle_degrees(int degrees)
+{
+	angle_degrees = degrees != 0;
+	define_cis();
+}
+
 static int
 register_defaults(void)
 {
@@ -101,6 +144,7 @@ register_defaults(void)
 	int c;
 	run_quiet("tty=1\n");
 	run_quiet("log10(x)=simplify(log(x)/log(10))\n");
+	define_cis();
 	for (c = 'A'; c <= 'Z'; c++) {
 		line[0] = (char) c;
 		line[1] = '=';
@@ -143,9 +187,19 @@ em_run(const char *input, char *out, size_t out_cap, int *is_error)
 	buf[n + 1] = '\0';
 
 	cap_begin(out, out_cap);
+	timed_out = 0;
+	deadline = clock() + (clock_t) ((unsigned long long) time_limit_ms * CLOCKS_PER_SEC / 1000);
 	run(buf);
 	cap_end();
 
+	if (timed_out && out_cap > 0) {
+		cap_error = 1;
+		if (time_limit_ms < 1000)
+			snprintf(out, out_cap, "stopped: took longer than %u ms", time_limit_ms);
+		else
+			snprintf(out, out_cap, "stopped: took longer than %u s", (time_limit_ms + 500) / 1000);
+		cap_len = strlen(out);
+	}
 	if (is_error)
 		*is_error = cap_error;
 

@@ -8,7 +8,24 @@ const std = @import("std");
 const modifiers = @import("modifiers.zig");
 const layout = @import("../input/layout.zig");
 
-pub const Edit = enum { left, right, home, end, backspace, delete, clear_line };
+pub const Edit = enum {
+    left,
+    right,
+    home,
+    end,
+    select_left,
+    select_right,
+    select_home,
+    select_end,
+    backspace,
+    delete,
+    clear_line,
+};
+
+pub const Pick = enum { trig, catalog };
+
+/// Selection and clipboard commands (CTRL + A, C, X, V, Z).
+pub const Clip = enum { select_all, copy, cut, paste, undo };
 
 pub const Wrap = struct { prefix: []const u8, suffix: []const u8 };
 
@@ -28,7 +45,11 @@ pub const Action = union(enum) {
     /// Insert the result of the selected history entry.
     recall_result,
     vars,
-    store,
+    /// Open a pick-list menu (TRIG, catalog).
+    pick: Pick,
+    clip: Clip,
+    /// Open the mode screen (angle unit, colors).
+    mode,
     menu,
     modifier: modifiers.Key,
     /// ESC: close overlay / clear line / drop modifiers.
@@ -76,16 +97,52 @@ fn unimplemented(name: []const u8) Entry {
     return .{ .action = .{ .unimplemented = name }, .label = name };
 }
 
-/// The 26 switches that type letters under ALPHA, with the letter each types.
-/// x, y, z and t sit on the first (easiest) keys.
-const letter_switches = [_]u8{
-    5, 6, 4, 3, 13, 14, 15, 16, 17, 18, 19, 22, 23, 24, 26,
-    32, 33, 34, 42, 44, 46, 50, 52, 53, 54, 21,
+/// Keys that never type letters under ALPHA: navigation, editing,
+/// modifiers, soft keys, brackets and operators.
+const alpha_excluded = [_]u8{
+    1, 2, 11, 12, 21, 22, 31, 41, 51, // arrows, HOME, SEL1-4
+    43, 55, 56, 10, 20, // ESC, BKSP, ENTER, ON, SPACE
+    7, 8, 9, // ALPHA, SHIFT, CTRL
+    25, 35, 45, 36, // ( ) , =
+    57, 58, 59, 60, // / * - +
 };
-const letters = "xyzt" ++ "abcdefghijklmnopqrsuvw";
 
-comptime {
-    std.debug.assert(letter_switches.len == 26 and letters.len == 26);
+fn isAlphaKey(sw: u8) bool {
+    for (alpha_excluded) |excluded| {
+        if (excluded == sw) return false;
+    }
+    return true;
+}
+
+/// The 26 switches that type a..z under ALPHA: alphabetical in reading order
+/// (left to right, top to bottom over the 6 x 10 grid), skipping the
+/// excluded keys. Digits keys 7, 8, 9 and 4 are included.
+const letter_switches = blk: {
+    var result: [26]u8 = undefined;
+    var count: usize = 0;
+    var row: u8 = 1;
+    while (row <= 10 and count < 26) : (row += 1) {
+        var col: u8 = 1;
+        while (col <= 6 and count < 26) : (col += 1) {
+            const sw = (col - 1) * 10 + row;
+            if (isAlphaKey(sw)) {
+                result[count] = sw;
+                count += 1;
+            }
+        }
+    }
+    std.debug.assert(count == 26);
+    break :blk result;
+};
+const letters = "abcdefghijklmnopqrstuvwxyz";
+
+/// Switch that types `letter` (either case) under ALPHA.
+pub fn alphaSwitch(letter: u8) ?u8 {
+    const lower = std.ascii.toLower(letter);
+    for (letter_switches, 0..) |sw, i| {
+        if (letters[i] == lower) return sw;
+    }
+    return null;
 }
 
 fn buildTable() [61]Row {
@@ -117,15 +174,13 @@ fn buildTable() [61]Row {
     t[50].shift = text("abs(");
 
     // Functions.
-    t[4].base = text("sin(");
-    t[4].shift = text("cos(");
-    t[4].ctrl = text("tan(");
+    t[4].base = act(.{ .pick = .trig }, "TRIG");
     t[5].base = text("x");
     t[5].shift = text("y");
-    t[5].ctrl = text("t");
     t[6].base = text("^2");
     t[6].shift = text("sqrt(");
-    t[14].base = textAs("exp(i*", "cis");
+    t[14].base = textAs("cis(", "cis");
+    t[14].shift = act(.{ .wrap = .{ .prefix = "cas:polar(", .suffix = ")" } }, "polar");
     t[16].base = textAs("*10^", "EE");
     t[19].base = text("i");
     t[19].shift = text("conj(");
@@ -150,9 +205,13 @@ fn buildTable() [61]Row {
     t[1].base = act(.history_up, "UP");
     t[12].base = act(.history_down, "DOWN");
     t[2].base = act(.{ .edit = .left }, "LEFT");
-    t[2].shift = act(.{ .edit = .home }, "HOME");
+    t[2].shift = act(.{ .edit = .select_left }, "SEL<");
     t[11].base = act(.{ .edit = .right }, "RIGHT");
-    t[11].shift = act(.{ .edit = .end }, "END");
+    t[11].shift = act(.{ .edit = .select_right }, "SEL>");
+    t[1].shift = act(.{ .edit = .select_home }, "SEL|<");
+    t[12].shift = act(.{ .edit = .select_end }, "SEL>|");
+    t[1].ctrl = act(.{ .edit = .home }, "TOP");
+    t[12].ctrl = act(.{ .edit = .end }, "END");
     t[22].base = act(.{ .edit = .home }, "HOME");
     t[22].shift = act(.{ .edit = .end }, "END");
     t[55].base = act(.{ .edit = .backspace }, "BKSP");
@@ -168,7 +227,8 @@ fn buildTable() [61]Row {
     // Menus, variables, storage.
     t[3].base = act(.menu, "MENU");
     t[23].base = act(.vars, "VARS");
-    t[15].base = act(.store, "STO>");
+    // STO> inserts the store marker; evaluating `expr <marker> name` stores.
+    t[15].base = act(.{ .text = "\x10" }, "STO>");
 
     // Modifiers.
     t[7].base = act(.{ .modifier = .alpha }, "ALPHA");
@@ -183,6 +243,16 @@ fn buildTable() [61]Row {
     t[32].base = unimplemented("SYMB");
     t[33].base = unimplemented("TMPL");
     t[42].base = unimplemented("PLOT");
+
+    // CTRL: mode, catalog and the usual editing shortcuts. A, C, X, V, Z sit
+    // where ALPHA would put those letters, but CTRL needs no ALPHA.
+    t[6].ctrl = act(.mode, "MODE");
+    t[24].ctrl = act(.{ .pick = .catalog }, "CAT");
+    t[alphaSwitch('a').?].ctrl = act(.{ .clip = .select_all }, "ALL");
+    t[alphaSwitch('c').?].ctrl = act(.{ .clip = .copy }, "COPY");
+    t[alphaSwitch('x').?].ctrl = act(.{ .clip = .cut }, "CUT");
+    t[alphaSwitch('v').?].ctrl = act(.{ .clip = .paste }, "PASTE");
+    t[alphaSwitch('z').?].ctrl = act(.{ .clip = .undo }, "UNDO");
 
     // Letters on ALPHA / SHIFT+ALPHA.
     for (letter_switches, 0..) |sw, i| {
@@ -262,6 +332,38 @@ test "every letter is reachable on alpha and shift+alpha" {
     for (upper) |ok| try std.testing.expect(ok);
 }
 
+test "alpha letters run alphabetically in reading order" {
+    // reading order: row by row, left to right
+    try std.testing.expectEqual(@as(?u8, 32), alphaSwitch('a'));
+    try std.testing.expectEqual(@as(?u8, 42), alphaSwitch('b'));
+    try std.testing.expectEqual(@as(?u8, 52), alphaSwitch('c'));
+    try std.testing.expectEqual(@as(?u8, 3), alphaSwitch('d'));
+    // digits are included: 7 8 9 are v w x, 4 is z
+    try std.testing.expectEqual(@as(?u8, 27), alphaSwitch('v'));
+    try std.testing.expectEqual(@as(?u8, 47), alphaSwitch('x'));
+    try std.testing.expectEqual(@as(?u8, 28), alphaSwitch('z'));
+    var previous: usize = 0;
+    for (letters) |letter| {
+        const sw = alphaSwitch(letter).?;
+        const row = (sw - 1) % 10;
+        const col = (sw - 1) / 10;
+        const position = row * 6 + col;
+        try std.testing.expect(position > previous or letter == 'a');
+        previous = position;
+    }
+}
+
+test "ctrl shortcuts sit on their letters and do not collide" {
+    try std.testing.expect(lookup(alphaSwitch('a').?, modifiers.layer_ctrl).action.clip == .select_all);
+    try std.testing.expect(lookup(alphaSwitch('x').?, modifiers.layer_ctrl).action.clip == .cut);
+    try std.testing.expect(lookup(alphaSwitch('v').?, modifiers.layer_ctrl).action.clip == .paste);
+    try std.testing.expect(lookup(alphaSwitch('z').?, modifiers.layer_ctrl).action.clip == .undo);
+    try std.testing.expect(lookup(alphaSwitch('k').?, modifiers.layer_ctrl).action.pick == .catalog);
+    try std.testing.expect(lookup(6, modifiers.layer_ctrl).action == .mode);
+    // the mode key is not one of the letter shortcuts
+    for ("acxvzk") |letter| try std.testing.expect(alphaSwitch(letter).? != 6);
+}
+
 test "letter switches are distinct and avoid digits and soft keys we need" {
     var seen: [61]bool = @splat(false);
     for (letter_switches) |sw| {
@@ -282,9 +384,10 @@ test "layers without an entry fall back to base" {
 
 test "legends follow the active layer" {
     try std.testing.expectEqualStrings("TRIG", legend(4, 0));
-    try std.testing.expectEqualStrings("cos", legend(4, modifiers.layer_shift));
-    try std.testing.expectEqualStrings("x", legend(5, modifiers.layer_alpha));
-    try std.testing.expectEqualStrings("X", legend(5, modifiers.layer_alpha | modifiers.layer_shift));
+    try std.testing.expectEqualStrings("TRIG", legend(4, modifiers.layer_shift));
+    try std.testing.expectEqualStrings("o", legend(5, modifiers.layer_alpha));
+    try std.testing.expectEqualStrings("O", legend(5, modifiers.layer_alpha | modifiers.layer_shift));
+    try std.testing.expectEqualStrings("MODE", legend(6, modifiers.layer_ctrl));
 }
 
 test "ENTER variants" {

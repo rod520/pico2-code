@@ -8,6 +8,8 @@ test {
     _ = @import("input/layout.zig");
     _ = @import("cas/eigenmath.zig");
     _ = @import("cas/commands.zig");
+    _ = @import("cas/solve.zig");
+    _ = @import("cas/polar.zig");
     _ = @import("ui/text.zig");
     _ = @import("ui/frame.zig");
     _ = @import("ui/keypad.zig");

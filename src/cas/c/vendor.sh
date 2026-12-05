@@ -7,7 +7,8 @@
 # The core is the upstream src/*.c concatenated (as upstream's own Makefile
 # does for eigenmath.c) minus main.c, whose host hooks live in em_shim.c.
 # Only defs.h is patched: BLOCKSIZE/MAXBLOCKS become overridable so the
-# build can cap Eigenmath's heap (see src/memory.zig).
+# build can cap Eigenmath's heap (see src/memory.zig). eval_nib also asks the
+# host (em_poll in em_shim.c) whether the time limit has passed.
 set -eu
 src="${1:?usage: vendor.sh <eigenmath checkout>}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -26,5 +27,7 @@ out="$here/eigenmath_core.c"
     echo
   done
 } > "$out"
+# let the host stop runaway evaluations (time limit)
+perl -0pi -e 's/^extern int interrupt;/extern int interrupt;\nextern int em_poll(void);/m; s/\tif \(interrupt\)\n\t\tstopf\("interrupt"\);/\tif (interrupt || em_poll())\n\t\tstopf("interrupt");/' "$out"
 cp "$src/LICENSE" "$here/LICENSE"
 echo "wrote $out"

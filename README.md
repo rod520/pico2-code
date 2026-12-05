@@ -94,7 +94,8 @@ Type an expression and press ENTER. Plain input goes to [Eigenmath](https://gith
 | `cas:diff(f, x)` | `d(f,x)` |
 | `cas:integral(f, x)` | `integral(f,x)` |
 | `cas:defint(f, x, a, b)` | `defint(f,x,a,b)` |
-| `cas:roots(p, x)`, `cas:solve(p, x)` | `roots(p,x)` |
+| `cas:roots(p, x)` | `roots(p,x)` (rational roots only) |
+| `cas:solve(a = b, x)` | built on Eigenmath algebra, see below |
 | `cas:nroots(p, x)` | `nroots(p,x)` |
 | `cas:taylor(f, x, n, a)` | `taylor(f,x,n,a)` (defaults: x, 5, 0) |
 | `cas:subst(e, x, v)` | `eval(e,x,v)` |
@@ -107,7 +108,7 @@ Where the variable is omitted it defaults to `x`. Results are 1D text for now.
 
 - `A`–`Z` are numeric registers, default 0, and are never symbolic.
 - Lowercase single letters and names that are not yet defined are CAS symbols. Only those may be the variable of a `cas:` command; `cas:diff(A^2,A)` or a variable that currently holds a value is rejected.
-- `a=3` assigns. `ANS` inserts `last`. `STO>` stores the last result: type a name (the first letter comes out capital) and press ENTER.
+- `a=3` assigns. `ANS` inserts `last`. `STO>` inserts a store marker (drawn as `→`): `5+1 » B` evaluates to `B = 6` and stores 6 in `B`; with nothing before the marker it stores the last answer. The next letter after `STO>` comes out capital (a register).
 - `VARS` lists variables. ENTER inserts the selected name, CTRL then BKSP clears it.
 
 ### Modifiers
@@ -116,7 +117,20 @@ SHIFT and ALPHA are one-shot: tap, then press a key. Tapping again cancels. CTRL
 
 The LCD border shows what is active: orange SHIFT, light blue ALPHA, light green CTRL. Combinations split the ring into equal clockwise segments, and locks use a thicker ring.
 
-ALPHA types a–z, SHIFT+ALPHA types A–Z (registers). ENTER with SHIFT evaluates numerically; CTRL+ENTER inserts the selected result. UP/DOWN select an earlier entry and ENTER pulls its input back into the edit line. MENU flips the soft-key page.
+ALPHA types a–z in alphabetical order, left to right and top to bottom across the keypad (number keys included); SHIFT+ALPHA types A–Z (registers). ENTER with SHIFT evaluates numerically; CTRL+ENTER inserts the selected result. UP/DOWN select an earlier entry and ENTER pulls its input back into the edit line. MENU flips the soft-key page. TRIG opens a menu of trig and hyperbolic functions (arrows, ENTER inserts). A missing closing `)` is added when you press ENTER.
+
+CTRL shortcuts (no ALPHA needed): CTRL+a select all, c copy, x cut, v paste, z undo; CTRL+k opens the catalog of commands and functions; CTRL+x² opens the mode screen (angle unit radians/degrees, colors later; the angle unit is stored and shown but not applied to results yet).
+
+Editing keys: SHIFT+LEFT/RIGHT extend the selection by one character, SHIFT+UP/DOWN select to the start/end of the line, CTRL+UP/DOWN jump to the start/end. On a physical keyboard, held Shift/Ctrl with the arrow keys act as those modifiers, and Ctrl+A/C/X/V/Z/K work directly.
+
+`cis(x)` is cos(x) + i sin(x) in the angle unit from the mode screen (CTRL+x²): `cis(90)` is `i` in degrees. SHIFT+cis wraps the line as `cas:polar(z)`, which shows `r∠θ` with θ in the current unit. The unit only affects `cis` and polar results; `sin`/`cos`/`tan` are still radians.
+
+Evaluations stop after 5 seconds with "stopped: took longer than 5 s" (checked between Eigenmath evaluation steps, so one huge integer operation can still overrun).
+
+`cas:solve(equation, x)` returns a single value or a vector `(a,b)`, and can solve for one variable in terms of others (`cas:solve(y=2*x+1)` gives `1/2 y - 1/2`).
+- Polynomials: exact up to degree 2 (symbolic coefficients, complex and irrational roots). Even polynomials such as `x^4-5x^2+4` are solved in x². Otherwise rational roots from `roots` are divided out and the rest solved exactly, with `nroots` decimals as the fallback (degree up to 6).
+- One function of x (`cos(x)=1/2`, `exp(x)=2`, `sqrt(x)=2`, `1/x=2`): substitute the function, solve the polynomial, invert, repeat. Candidates are checked by substitution, so extraneous roots drop out. Trig answers are principal values (sin and cos give both solutions within one period).
+- Anything else (`cos(x)=x`, `sin(x)+cos(x)=0`) falls back to a numeric scan for real roots in [-30, 30] and prints decimals; it can miss roots that touch zero without crossing.
 
 ## Tests and snapshots
 

@@ -8,6 +8,8 @@ const surface = @import("../display/surface.zig");
 const input = @import("../input/interface.zig");
 const eigenmath = @import("../cas/eigenmath.zig");
 const commands = @import("../cas/commands.zig");
+const solve = @import("../cas/solve.zig");
+const polar = @import("../cas/polar.zig");
 const text = @import("../ui/text.zig");
 const frame = @import("../ui/frame.zig");
 const keypad = @import("../ui/keypad.zig");
@@ -30,7 +32,7 @@ const gold = surface.Color.rgb(255, 196, 64);
 const rule = surface.Color.rgb(60, 68, 90);
 const selection_bg = surface.Color.rgb(44, 52, 76);
 
-const Mode = enum { normal, vars, store };
+const Mode = enum { normal, vars, pick, settings };
 
 const Dirty = packed struct {
     status: bool = false,
@@ -78,6 +80,9 @@ const Region = struct {
     h: i32,
 };
 
+const sw_shift_key = 8;
+const sw_ctrl_key = 9;
+
 pub const Repl = struct {
     face: text.Face,
     rows: Rows,
@@ -87,7 +92,15 @@ pub const Repl = struct {
     mods: modifiers.State = .{},
 
     mode: Mode = .normal,
-    arm_store_mods: bool = false,
+    arm_register_mods: bool = false,
+    have_answer: bool = false,
+    /// Angle unit setting. Stored and shown, but not applied to results yet.
+    angle_degrees: bool = false,
+    settings_row: usize = 0,
+    clip: [editor_mod.capacity]u8 = undefined,
+    clip_len: usize = 0,
+    pick: keymap.Pick = .trig,
+    pick_selected: usize = 0,
     soft_page: u1 = 0,
     /// History entry picked with UP/DOWN (null = none).
     selected: ?usize = null,
@@ -98,9 +111,6 @@ pub const Repl = struct {
 
     cursor_visible: bool = true,
     cursor_frames: u32 = 0,
-
-    store_name: [name_capacity]u8 = undefined,
-    store_len: usize = 0,
 
     var_list: eigenmath.SymbolList = .{},
     var_order: [eigenmath.SymbolList.capacity]u8 = undefined,
@@ -129,9 +139,18 @@ pub const Repl = struct {
     /// Call once per frame.
     pub fn update(self: *Repl, keys: *const input.Interface) void {
         self.tick();
+        const held = keys.heldModifiers();
         var sw: u8 = 1;
         while (sw <= 60) : (sw += 1) {
-            if (keys.isPressed(@enumFromInt(sw))) self.press(sw);
+            if (!keys.isPressed(@enumFromInt(sw))) continue;
+            // A physical Shift/Ctrl held with a physical key acts as the
+            // calculator modifier for that key (CTRL wins over SHIFT).
+            if (held & input.held_ctrl != 0) {
+                if (!self.mods.ctrl) self.press(sw_ctrl_key);
+            } else if (held & input.held_shift != 0) {
+                if (self.mods.shift == .off) self.press(sw_shift_key);
+            }
+            self.press(sw);
         }
         while (keys.takeChar()) |c| self.typeChar(c);
         keypad.shared.modifiers = self.mods;
@@ -156,11 +175,12 @@ pub const Repl = struct {
     /// the modifier layers.
     pub fn typeChar(self: *Repl, c: u8) void {
         if (c < 32 or c > 126) return;
+        // Typed text bypasses the layers but still uses up one-shot modifiers.
+        self.mods.consume();
         const slice = [_]u8{c};
         switch (self.mode) {
             .normal => self.insertText(&slice),
-            .store => self.storeChar(c),
-            .vars => {},
+            .vars, .pick, .settings => {},
         }
         self.dirty = Dirty.all;
     }
@@ -178,11 +198,11 @@ pub const Repl = struct {
             else => {},
         }
         self.perform(entry.action);
-        if (self.arm_store_mods) {
-            // STO> asks for a capital first letter (a register), then lowercase.
-            self.arm_store_mods = false;
+        if (self.arm_register_mods) {
+            // After the store marker the next letter is a register: SHIFT+ALPHA once.
+            self.arm_register_mods = false;
             self.mods.clear();
-            self.mods.alpha = .locked;
+            self.mods.alpha = .once;
             self.mods.shift = .once;
         } else {
             self.mods.consume();
@@ -199,14 +219,18 @@ pub const Repl = struct {
         switch (self.mode) {
             .normal => self.performNormal(action),
             .vars => self.performVars(action),
-            .store => self.performStore(action),
+            .pick => self.performPick(action),
+            .settings => self.performSettings(action),
         }
     }
 
     fn performNormal(self: *Repl, action: keymap.Action) void {
         switch (action) {
             .none, .modifier => {},
-            .text => |s| self.insertText(s),
+            .text => |s| {
+                self.insertText(s);
+                if (s.len == 1 and s[0] == text.sto_char) self.arm_register_mods = true;
+            },
             .wrap => |w| self.wrapLine(w.prefix, w.suffix),
             .edit => |e| self.edit(e),
             .history_up => self.moveSelection(-1),
@@ -215,7 +239,9 @@ pub const Repl = struct {
             .enter_float => self.enter(true),
             .recall_result => self.recallResult(),
             .vars => self.openVars(),
-            .store => self.openStore(),
+            .pick => |which| self.openPick(which),
+            .clip => |c| self.clipCommand(c),
+            .mode => self.openSettings(),
             .menu => {
                 self.soft_page +%= 1;
                 self.setFlash("soft keys page {d}/2", .{@as(u8, self.soft_page) + 1});
@@ -235,6 +261,7 @@ pub const Repl = struct {
             },
             .reset_all => {
                 self.history.clear();
+                self.have_answer = false;
                 eigenmath.reset();
                 self.editor.clear();
                 self.selected = null;
@@ -264,6 +291,10 @@ pub const Repl = struct {
             .left => self.editor.moveLeft(),
             .right => self.editor.moveRight(),
             .home => self.editor.home(),
+            .select_left => self.editor.selectLeft(),
+            .select_right => self.editor.selectRight(),
+            .select_home => self.editor.selectToStart(),
+            .select_end => self.editor.selectToEnd(),
             .end => self.editor.end(),
             .backspace => self.editor.backspace(),
             .delete => self.editor.delete(),
@@ -311,29 +342,62 @@ pub const Repl = struct {
         }
         if (self.editor.isEmpty()) return;
 
+        var closed: [editor_mod.capacity + 16]u8 = undefined;
+        const line = commands.closeBrackets(self.editor.text(), &closed);
+        if (std.mem.indexOfScalar(u8, line, text.sto_char)) |at| {
+            self.enterStore(line, at, numeric);
+            self.editor.clear();
+            return;
+        }
+
         var wrapped: [editor_mod.capacity + 16]u8 = undefined;
-        var source: []const u8 = self.editor.text();
+        var source: []const u8 = line;
         if (numeric) {
             source = std.fmt.bufPrint(&wrapped, "cas:float({s})", .{source}) catch {
                 self.setFlash("line is too long for ~=", .{});
                 return;
             };
         }
-        self.evaluate(self.editor.text(), source);
+        self.evaluate(line, source);
         self.editor.clear();
     }
 
-    /// Runs `source`, recording it in the history under the label `shown`.
+    /// Runs `source` (translating cas: commands), recording it under `shown`.
     fn evaluate(self: *Repl, shown: []const u8, source: []const u8) void {
         var translated: [eigenmath.max_input + 1]u8 = undefined;
         var diag: commands.Diagnostic = .{};
+        const solve_request = commands.parseSolve(source, &diag) catch {
+            self.history.push(shown, diag.text(), true);
+            return;
+        };
+        if (solve_request) |request| {
+            var result: eigenmath.Result = .{};
+            solve.solve(request.expression, request.variable, &result);
+            self.history.push(shown, result.text(), result.is_error);
+            return;
+        }
+        const polar_request = commands.parsePolar(source, &diag) catch {
+            self.history.push(shown, diag.text(), true);
+            return;
+        };
+        if (polar_request) |expression| {
+            var result: eigenmath.Result = .{};
+            polar.polar(expression, self.angle_degrees, &result);
+            self.history.push(shown, result.text(), result.is_error);
+            return;
+        }
         const eigen_input = commands.translate(source, &translated, &diag) catch {
             self.history.push(shown, diag.text(), true);
             return;
         };
+        self.runAndRecord(shown, eigen_input);
+    }
 
+    fn runAndRecord(self: *Repl, shown: []const u8, eigen_input: []const u8) void {
         var result: eigenmath.Result = .{};
         eigenmath.run(eigen_input, &result);
+
+        if (!result.is_error and result.text().len > 0) self.have_answer = true;
 
         // Assignments print nothing; echo what was stored.
         var echo: [eigenmath.max_result]u8 = undefined;
@@ -349,71 +413,185 @@ pub const Repl = struct {
         self.history.push(shown, result_text, result.is_error);
     }
 
-    // ---- STO> --------------------------------------------------------------
+    // ---- store: `expr <marker> name` ---------------------------------------
 
-    fn openStore(self: *Repl) void {
-        if (self.history.count == 0 or self.lastResultIsError()) {
-            self.setFlash("nothing to store yet", .{});
+    /// Evaluating a line with the store marker stores the value of the part
+    /// before it (ANS if empty) into the name after it. The history shows the
+    /// store, e.g. `A = 6`, not the bare value.
+    fn enterStore(self: *Repl, line: []const u8, at: usize, numeric: bool) void {
+        const value_part = std.mem.trim(u8, line[0..at], " ");
+        const name = std.mem.trim(u8, line[at + 1 ..], " ");
+        if (!isValidName(name)) {
+            self.history.push(line, "store needs a variable name after the marker", true);
             return;
         }
-        self.mode = .store;
-        self.store_len = 0;
-        self.arm_store_mods = true;
+        if (value_part.len == 0 and !self.hasAnswer()) {
+            self.history.push(line, "nothing to store yet", true);
+            return;
+        }
+
+        var source_buf: [editor_mod.capacity + 16]u8 = undefined;
+        var source: []const u8 = if (value_part.len == 0) "last" else value_part;
+        if (numeric) {
+            source = std.fmt.bufPrint(&source_buf, "cas:float({s})", .{source}) catch {
+                self.history.push(line, "line is too long for ~=", true);
+                return;
+            };
+        }
+        var translated: [eigenmath.max_input + 1]u8 = undefined;
+        var diag: commands.Diagnostic = .{};
+        const expression = commands.translate(source, &translated, &diag) catch {
+            self.history.push(line, diag.text(), true);
+            return;
+        };
+        var statement: [eigenmath.max_input + 1]u8 = undefined;
+        const assignment = std.fmt.bufPrint(&statement, "{s}={s}", .{ name, expression }) catch {
+            self.history.push(line, "line is too long", true);
+            return;
+        };
+        self.runAndRecord(line, assignment);
     }
 
-    fn lastResultIsError(self: *const Repl) bool {
-        return self.history.get(self.history.count - 1).is_error;
+    /// True once an evaluation has printed a value, so `last` holds an answer.
+    fn hasAnswer(self: *const Repl) bool {
+        return self.have_answer;
     }
 
-    fn storeChar(self: *Repl, c: u8) void {
-        if (!(std.ascii.isAlphanumeric(c) or c == '_')) return;
-        if (self.store_len == 0 and !std.ascii.isAlphabetic(c)) return;
-        if (self.store_len >= name_capacity) return;
-        self.store_name[self.store_len] = c;
-        self.store_len += 1;
-    }
+    // ---- selection and clipboard ------------------------------------------
 
-    fn performStore(self: *Repl, action: keymap.Action) void {
-        switch (action) {
-            .text => |s| for (s) |c| self.storeChar(c),
-            .edit => |e| if (e == .backspace and self.store_len > 0) {
-                self.store_len -= 1;
+    fn clipCommand(self: *Repl, command: keymap.Clip) void {
+        switch (command) {
+            .select_all => self.editor.selectAll(),
+            .copy => if (self.copySelection()) self.setFlash("copied", .{}),
+            .cut => if (self.copySelection()) {
+                self.editor.deleteSelection();
+                self.setFlash("cut", .{});
             },
-            .escape, .on => self.closeStore(),
-            .enter => self.confirmStore(),
+            .paste => {
+                if (self.clip_len == 0) {
+                    self.setFlash("clipboard is empty", .{});
+                } else {
+                    self.editor.typing = false; // each paste is its own undo step
+                    self.insertText(self.clip[0..self.clip_len]);
+                }
+            },
+            .undo => if (!self.editor.undo()) self.setFlash("nothing to undo", .{}),
+        }
+    }
+
+    fn copySelection(self: *Repl) bool {
+        if (!self.editor.hasSelection()) {
+            self.setFlash("nothing selected (ctrl+a selects all)", .{});
+            return false;
+        }
+        const selected = self.editor.selectedText();
+        @memcpy(self.clip[0..selected.len], selected);
+        self.clip_len = selected.len;
+        return true;
+    }
+
+    // ---- mode screen -------------------------------------------------------
+
+    fn openSettings(self: *Repl) void {
+        self.settings_row = 0;
+        self.mode = .settings;
+    }
+
+    fn performSettings(self: *Repl, action: keymap.Action) void {
+        switch (action) {
+            .history_up => if (self.settings_row > 0) {
+                self.settings_row -= 1;
+            },
+            .history_down => if (self.settings_row + 1 < settings_rows) {
+                self.settings_row += 1;
+            },
+            .edit => |e| switch (e) {
+                .left, .right => self.toggleSetting(),
+                else => {},
+            },
+            .enter => self.toggleSetting(),
+            .escape, .on, .mode => self.mode = .normal,
             else => {},
         }
     }
 
-    fn closeStore(self: *Repl) void {
-        self.mode = .normal;
-        self.mods.clear();
+    fn toggleSetting(self: *Repl) void {
+        if (self.settings_row == 0) {
+            self.angle_degrees = !self.angle_degrees;
+            eigenmath.setAngleDegrees(self.angle_degrees);
+        }
     }
 
-    fn confirmStore(self: *Repl) void {
-        if (self.store_len == 0) {
-            self.closeStore();
-            return;
+    // ---- pick menus (TRIG, catalog) ---------------------------------------- -------------------------------------------------
+
+    const trig_items = [_][]const u8{
+        "sin",    "cos",    "tan",
+        "arcsin", "arccos", "arctan",
+        "sinh",   "cosh",   "tanh",
+        "arcsinh", "arccosh", "arctanh",
+    };
+    const catalog_items = [_][]const u8{
+        "cas:simplify", "cas:diff",    "cas:integral", "cas:defint",  "cas:roots",
+        "cas:solve",    "cas:nroots",  "cas:taylor",   "cas:expand",  "cas:rationalize",
+        "cas:float",    "cas:subst",   "abs",          "arccos",      "arcsin",
+        "arctan",       "arg",         "ceiling",      "conj",        "contract",
+        "cos",          "cosh",        "d",            "defint",      "denominator",
+        "det",          "dot",         "erf",          "eval",        "exp",
+        "float",        "floor",       "imag",         "inner",       "integral",
+        "inv",          "log",         "log10",        "mag",         "mod",
+        "nroots",       "numerator",   "outer",        "polar",       "product",
+        "rationalize",  "real",        "rect",         "roots",       "sgn",
+        "simplify",     "sin",         "sinh",         "sqrt",        "sum",
+        "tan",          "tanh",        "taylor",       "transpose",   "unit",
+        "zero",
+    };
+    const pick_columns = 3;
+    const settings_rows = 2;
+
+    fn pickItems(which: keymap.Pick) []const []const u8 {
+        return switch (which) {
+            .trig => &trig_items,
+            .catalog => &catalog_items,
+        };
+    }
+
+    fn openPick(self: *Repl, which: keymap.Pick) void {
+        self.pick = which;
+        self.pick_selected = 0;
+        self.mode = .pick;
+    }
+
+    fn performPick(self: *Repl, action: keymap.Action) void {
+        const items = pickItems(self.pick);
+        switch (action) {
+            .history_up => if (self.pick_selected >= pick_columns) {
+                self.pick_selected -= pick_columns;
+            },
+            .history_down => {
+                if (self.pick_selected + pick_columns < items.len) {
+                    self.pick_selected += pick_columns;
+                } else if (self.pick_selected / pick_columns < (items.len - 1) / pick_columns) {
+                    self.pick_selected = items.len - 1; // short last row
+                }
+            },
+            .edit => |e| switch (e) {
+                .left => if (self.pick_selected > 0) {
+                    self.pick_selected -= 1;
+                },
+                .right => if (self.pick_selected + 1 < items.len) {
+                    self.pick_selected += 1;
+                },
+                else => {},
+            },
+            .enter => {
+                var buffer: [16]u8 = undefined;
+                const call = std.fmt.bufPrint(&buffer, "{s}(", .{items[self.pick_selected]}) catch "";
+                self.mode = .normal;
+                self.insertText(call);
+            },
+            .escape, .on, .menu, .pick => self.mode = .normal,
+            else => {},
         }
-        const name = self.store_name[0..self.store_len];
-        var buffer: [48]u8 = undefined;
-        const line = std.fmt.bufPrint(&buffer, "{s}=last", .{name}) catch return;
-        var result: eigenmath.Result = .{};
-        eigenmath.run(line, &result);
-        var shown_buf: [32]u8 = undefined;
-        const shown = std.fmt.bufPrint(&shown_buf, "STO> {s}", .{name}) catch "STO>";
-        if (result.is_error) {
-            self.history.push(shown, result.text(), true);
-        } else {
-            var value: [eigenmath.max_result - 32]u8 = undefined;
-            var echo: [eigenmath.max_result]u8 = undefined;
-            const stored = if (eigenmath.bindingText(name, &value)) |v|
-                std.fmt.bufPrint(&echo, "{s} = {s}", .{ name, v }) catch ""
-            else
-                "stored";
-            self.history.push(shown, stored, false);
-        }
-        self.closeStore();
     }
 
     // ---- VARS --------------------------------------------------------------
@@ -499,7 +677,12 @@ pub const Repl = struct {
         const d = self.dirty;
         if (d.status) self.drawStatus(display);
         if (d.history) {
-            if (self.mode == .vars) self.drawVars(display) else self.drawHistory(display);
+            switch (self.mode) {
+                .vars => self.drawVars(display),
+                .pick => self.drawPick(display),
+                .settings => self.drawSettings(display),
+                .normal => self.drawHistory(display),
+            }
         }
         if (d.edit) self.drawEdit(display);
         if (d.softkeys) self.drawSoftKeys(display);
@@ -541,10 +724,14 @@ pub const Repl = struct {
             x += self.face.advance;
         }
 
-        const right_label = switch (self.mode) {
-            .normal => "CAS",
+        const right_label: []const u8 = switch (self.mode) {
+            .normal => if (self.angle_degrees) "DEG CAS" else "RAD CAS",
             .vars => "VARS",
-            .store => "STO>",
+            .pick => switch (self.pick) {
+                .trig => "TRIG",
+                .catalog => "CATALOG",
+            },
+            .settings => "MODE",
         };
         const right_x = self.rows.right - self.face.textWidth(right_label);
         self.face.drawText(display, .{ .x = right_x, .y = baseline }, right_label, dim);
@@ -585,19 +772,27 @@ pub const Repl = struct {
         const baseline = self.baselineIn(region);
 
         switch (self.mode) {
-            .store => {
-                const prompt = "Store ans in: ";
-                self.face.drawText(display, .{ .x = self.rows.left, .y = baseline }, prompt, dim);
-                const x = self.rows.left + self.face.textWidth(prompt);
-                const name = self.store_name[0..self.store_len];
-                self.face.drawText(display, .{ .x = x, .y = baseline }, name, fg);
-                self.drawCursor(display, region, x + self.face.textWidth(name));
-            },
             .vars => {
                 self.face.drawText(
                     display,
                     .{ .x = self.rows.left, .y = baseline },
                     "ENTER insert  ctrl+BKSP delete  ESC",
+                    dim,
+                );
+            },
+            .pick => {
+                self.face.drawText(
+                    display,
+                    .{ .x = self.rows.left, .y = baseline },
+                    "arrows move  ENTER insert  ESC",
+                    dim,
+                );
+            },
+            .settings => {
+                self.face.drawText(
+                    display,
+                    .{ .x = self.rows.left, .y = baseline },
+                    "UP/DOWN row  LEFT/RIGHT change  ESC",
                     dim,
                 );
             },
@@ -610,6 +805,14 @@ pub const Repl = struct {
                 const line = self.editor.text();
                 const start = @min(self.editor.scroll, line.len);
                 const end = @min(line.len, start + visible);
+                if (self.editor.hasSelection()) {
+                    const from = @max(self.editor.sel_start, start);
+                    const to = @min(self.editor.sel_end, end);
+                    if (to > from) display.drawRect(.{
+                        .origin = .{ .x = x0 + @as(i32, @intCast(from - start)) * self.face.advance, .y = region.y + 2 },
+                        .size = .{ .width = @as(i32, @intCast(to - from)) * self.face.advance, .height = region.h - 4 },
+                    }, selection_bg);
+                }
                 self.face.drawText(display, .{ .x = x0, .y = baseline }, line[start..end], fg);
                 const cursor_x = x0 + @as(i32, @intCast(self.editor.cursor - start)) * self.face.advance;
                 self.drawCursor(display, region, cursor_x);
@@ -688,6 +891,61 @@ pub const Repl = struct {
         return region.y + @as(i32, @intCast(row)) * lh + self.face.ascent + @divTrunc(lh - (self.face.ascent + self.face.descent), 2);
     }
 
+    fn drawPick(self: *Repl, display: *surface.Surface) void {
+        const region = self.rows.history;
+        self.clearRegion(display, region, bg);
+        const lh = self.face.line_height;
+        const title = switch (self.pick) {
+            .trig => "Trig functions",
+            .catalog => "Catalog",
+        };
+        self.face.drawText(display, .{ .x = self.rows.left, .y = self.historyBaseline(region, 0) }, title, gold);
+        const items = pickItems(self.pick);
+        const visible_rows: usize = @intCast(@max(1, @divTrunc(region.h, lh) - 1));
+        const selected_row = self.pick_selected / pick_columns;
+        const first_row = if (selected_row >= visible_rows) selected_row + 1 - visible_rows else 0;
+        const cell = @divTrunc(self.rows.right - self.rows.left, pick_columns);
+        for (items, 0..) |item, i| {
+            const item_row = i / pick_columns;
+            if (item_row < first_row or item_row >= first_row + visible_rows) continue;
+            const col: i32 = @intCast(i % pick_columns);
+            const y = self.historyBaseline(region, item_row - first_row + 1);
+            const x = self.rows.left + col * cell;
+            const selected = i == self.pick_selected;
+            if (selected) display.drawRect(.{
+                .origin = .{ .x = x - 2, .y = y - self.face.ascent },
+                .size = .{ .width = cell - 2, .height = lh },
+            }, selection_bg);
+            self.face.drawText(display, .{ .x = x, .y = y }, item, if (selected) gold else fg);
+        }
+    }
+
+    fn drawSettings(self: *Repl, display: *surface.Surface) void {
+        const region = self.rows.history;
+        self.clearRegion(display, region, bg);
+        const lh = self.face.line_height;
+        self.face.drawText(display, .{ .x = self.rows.left, .y = self.historyBaseline(region, 0) }, "Mode", gold);
+        const rows = [settings_rows][]const u8{
+            if (self.angle_degrees) "Angle unit   < degrees >" else "Angle unit   < radians >",
+            "Colors       default (more later)",
+        };
+        for (rows, 0..) |label, i| {
+            const y = self.historyBaseline(region, i + 1);
+            const selected = i == self.settings_row;
+            if (selected) display.drawRect(.{
+                .origin = .{ .x = frame.reserved, .y = y - self.face.ascent },
+                .size = .{ .width = display.width - 2 * frame.reserved, .height = lh },
+            }, selection_bg);
+            self.face.drawText(display, .{ .x = self.rows.left, .y = y }, label, if (selected) gold else fg);
+        }
+        self.face.drawText(
+            display,
+            .{ .x = self.rows.left, .y = self.historyBaseline(region, settings_rows + 2) },
+            "Angle unit is not applied to results yet.",
+            dim,
+        );
+    }
+
     fn drawVars(self: *Repl, display: *surface.Surface) void {
         const region = self.rows.history;
         self.clearRegion(display, region, bg);
@@ -749,7 +1007,7 @@ fn computeRows(face: *const text.Face) Rows {
 /// Symbols Eigenmath or the shim define at startup; they are not user variables.
 fn isBuiltinName(name: []const u8) bool {
     const builtin = [_][]const u8{
-        "i",         "tty",      "last",    "log10",   "grad",
+        "i",         "tty",      "last",    "log10",   "grad",    "cis",
         "cross",     "curl",     "div",     "laguerre", "legendre",
         "hermite",   "binomial", "choose",
     };
@@ -757,6 +1015,15 @@ fn isBuiltinName(name: []const u8) bool {
         if (std.mem.eql(u8, name, b)) return true;
     }
     return false;
+}
+
+fn isValidName(name: []const u8) bool {
+    if (name.len == 0 or name.len > name_capacity) return false;
+    if (!std.ascii.isAlphabetic(name[0])) return false;
+    for (name[1..]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    }
+    return true;
 }
 
 fn isRegister(name: []const u8) bool {
@@ -825,6 +1092,8 @@ const sw_ans = 53;
 const sw_esc = 43;
 const sw_bksp = 55;
 const sw_left = 2;
+const key_a = 32;
+const key_b = 42;
 
 test "typing and ENTER evaluates" {
     var repl = try testRepl();
@@ -878,23 +1147,23 @@ test "shift is one-shot, alpha lock needs ctrl" {
     var repl = try testRepl();
     defer repl.deinit(testing.allocator);
     repl.press(sw_shift);
-    repl.press(4); // shift+TRIG = cos(
-    try testing.expectEqualStrings("cos(", repl.editor.text());
-    repl.press(4); // back to sin(
-    try testing.expectEqualStrings("cos(sin(", repl.editor.text());
+    repl.press(6); // shift+x^2 = sqrt(
+    try testing.expectEqualStrings("sqrt(", repl.editor.text());
+    repl.press(6); // back to ^2
+    try testing.expectEqualStrings("sqrt(^2", repl.editor.text());
 
     repl.editor.clear();
     repl.press(sw_ctrl);
     repl.press(sw_alpha); // lock alpha
-    repl.press(5); // x
-    repl.press(6); // y
+    repl.press(key_a);
+    repl.press(key_b);
     repl.press(sw_shift);
-    repl.press(5); // X (shift+alpha)
-    repl.press(5); // x again, alpha still locked
-    try testing.expectEqualStrings("xyXx", repl.editor.text());
+    repl.press(key_a); // A (shift+alpha)
+    repl.press(key_a); // a again, alpha still locked
+    try testing.expectEqualStrings("abAa", repl.editor.text());
     repl.press(sw_alpha); // tap unlocks
     repl.press(30);
-    try testing.expectEqualStrings("xyXx0", repl.editor.text());
+    try testing.expectEqualStrings("abAa0", repl.editor.text());
 }
 
 test "ESC drops modifiers first, then clears the line" {
@@ -917,7 +1186,7 @@ test "LEFT at column zero and backspace on an empty line are safe" {
     try testing.expect(repl.editor.isEmpty());
 }
 
-test "ANS inserts last and STO> stores into a register" {
+test "ANS inserts last" {
     var repl = try testRepl();
     defer repl.deinit(testing.allocator);
     typeLine(&repl, "5");
@@ -926,22 +1195,76 @@ test "ANS inserts last and STO> stores into a register" {
     typeLine(&repl, "+1");
     repl.press(sw_enter);
     try testing.expectEqualStrings("6", lastEntry(&repl).resultText());
+}
 
+test "STO> inserts a marker and evaluating stores instead of answering" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    typeLine(&repl, "5+1");
     repl.press(sw_sto);
-    try testing.expect(repl.mode == .store);
-    repl.press(5); // shift one-shot is armed, so this is capital X? alpha: key 5 = x -> X
+    try testing.expectEqualStrings("5+1\x10", repl.editor.text());
+    repl.press(keymap.alphaSwitch('x').?); // register letter is armed: shift+alpha
+    try testing.expectEqualStrings("5+1\x10X", repl.editor.text());
     repl.press(sw_enter);
-    try testing.expect(repl.mode == .normal);
     try testing.expectEqualStrings("X = 6", lastEntry(&repl).resultText());
     typeLine(&repl, "X+1");
     repl.press(sw_enter);
     try testing.expectEqualStrings("7", lastEntry(&repl).resultText());
 }
 
-test "STO> with nothing to store only flashes" {
+test "STO> with an empty value stores the last answer" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    typeLine(&repl, "2^10");
+    repl.press(sw_enter);
+    repl.press(sw_sto);
+    typeLine(&repl, "B");
+    repl.press(sw_enter);
+    try testing.expectEqualStrings("B = 1024", lastEntry(&repl).resultText());
+}
+
+test "STO> stores cas results and rejects bad targets" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    typeLine(&repl, "cas:diff(x^3,x)");
+    repl.press(sw_sto);
+    typeLine(&repl, "slope");
+    repl.press(sw_enter);
+    try testing.expectEqualStrings("slope = 3 x^2", lastEntry(&repl).resultText());
+
+    typeLine(&repl, "1+1");
+    repl.press(sw_sto);
+    repl.press(sw_enter); // no name
+    try testing.expect(lastEntry(&repl).is_error);
+
+    // no printed answer yet, so storing "the last answer" is refused
+    repl.press(sw_sto);
+    typeLine(&repl, "Q");
+    repl.press(sw_enter);
+    try testing.expect(lastEntry(&repl).is_error);
+}
+
+test "STO> with nothing to store is an error entry" {
     var repl = try testRepl();
     defer repl.deinit(testing.allocator);
     repl.press(sw_sto);
+    typeLine(&repl, "A");
+    repl.press(sw_enter);
+    try testing.expect(lastEntry(&repl).is_error);
+}
+
+test "TRIG opens a menu and ENTER inserts the function" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    repl.press(4);
+    try testing.expect(repl.mode == .pick);
+    repl.press(11); // right -> cos
+    repl.press(12); // down -> arccos (index 4)
+    repl.press(sw_enter);
+    try testing.expect(repl.mode == .normal);
+    try testing.expectEqualStrings("arccos(", repl.editor.text());
+    repl.press(4);
+    repl.press(sw_esc);
     try testing.expect(repl.mode == .normal);
 }
 
@@ -1040,6 +1363,113 @@ test "VARS hides built-in names" {
     repl.press(sw_enter);
     repl.press(sw_vars);
     try testing.expectEqual(@as(usize, 0), repl.var_count);
+}
+
+test "missing closing brackets are added on ENTER" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    typeLine(&repl, "cas:diff(x^3,x");
+    repl.press(sw_enter);
+    try testing.expect(!lastEntry(&repl).is_error);
+    try testing.expectEqualStrings("3 x^2", lastEntry(&repl).resultText());
+    try testing.expectEqualStrings("cas:diff(x^3,x)", lastEntry(&repl).inputText());
+    typeLine(&repl, "2*(3+4");
+    repl.press(sw_enter);
+    try testing.expectEqualStrings("14", lastEntry(&repl).resultText());
+}
+
+test "ctrl shortcuts: select all, copy, cut, paste, undo" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    typeLine(&repl, "abc");
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('a').?);
+    try testing.expect(repl.editor.hasSelection());
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('c').?);
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('x').?); // cut
+    try testing.expect(repl.editor.isEmpty());
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('v').?);
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('v').?);
+    try testing.expectEqualStrings("abcabc", repl.editor.text());
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('z').?);
+    try testing.expectEqualStrings("abc", repl.editor.text());
+}
+
+test "ctrl+x^2 opens the mode screen and toggles the angle unit" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    repl.press(sw_ctrl);
+    repl.press(6);
+    try testing.expect(repl.mode == .settings);
+    try testing.expect(!repl.angle_degrees);
+    repl.press(sw_enter);
+    try testing.expect(repl.angle_degrees);
+    repl.press(sw_esc);
+    try testing.expect(repl.mode == .normal);
+    try testing.expect(repl.angle_degrees);
+}
+
+test "ctrl+k opens the catalog and ENTER inserts" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('k').?);
+    try testing.expect(repl.mode == .pick);
+    repl.press(sw_enter);
+    try testing.expectEqualStrings("cas:simplify(", repl.editor.text());
+    repl.editor.clear();
+    repl.press(sw_ctrl);
+    repl.press(keymap.alphaSwitch('k').?);
+    for (0..5) |_| repl.press(12); // down a few rows
+    repl.press(sw_enter);
+    try testing.expect(repl.editor.len > 0);
+}
+
+test "cas:solve handles equations and non-polynomials" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    typeLine(&repl, "cas:solve(x^2=4");
+    repl.press(sw_enter);
+    try testing.expect(!lastEntry(&repl).is_error);
+    try testing.expectEqualStrings("(2,-2)", lastEntry(&repl).resultText());
+    typeLine(&repl, "cas:solve(exp(x)=2,x)");
+    repl.press(sw_enter);
+    try testing.expectEqualStrings("log(2)", lastEntry(&repl).resultText());
+}
+
+test "shift+arrows select and ctrl+up/down jump" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    typeLine(&repl, "abcdef");
+    repl.press(sw_shift);
+    repl.press(sw_left);
+    repl.press(sw_shift);
+    repl.press(sw_left);
+    try testing.expectEqualStrings("ef", repl.editor.selectedText());
+    repl.press(sw_shift);
+    repl.press(1); // select to start
+    try testing.expectEqualStrings("abcdef", repl.editor.selectedText());
+    repl.press(sw_ctrl);
+    repl.press(12); // jump to end
+    try testing.expectEqual(@as(usize, 6), repl.editor.cursor);
+    try testing.expect(!repl.editor.hasSelection());
+    repl.press(sw_ctrl);
+    repl.press(1); // jump to start
+    try testing.expectEqual(@as(usize, 0), repl.editor.cursor);
+}
+
+test "alpha types letters in alphabetical key order" {
+    var repl = try testRepl();
+    defer repl.deinit(testing.allocator);
+    repl.press(sw_ctrl);
+    repl.press(sw_alpha);
+    for ("hello") |c| repl.press(keymap.alphaSwitch(c).?);
+    try testing.expectEqualStrings("hello", repl.editor.text());
 }
 
 test "wrapped line helpers" {

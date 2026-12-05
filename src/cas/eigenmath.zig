@@ -20,6 +20,8 @@ const c = struct {
     ) void;
     extern fn em_heap_limit_bytes() usize;
     extern fn em_interrupt() void;
+    extern fn em_set_time_limit_ms(ms: c_uint) void;
+    extern fn em_set_angle_degrees(degrees: c_int) void;
 };
 
 pub const max_input = 255;
@@ -125,6 +127,17 @@ pub fn heapLimitBytes() usize {
     return c.em_heap_limit_bytes();
 }
 
+/// Angle unit of `cis(x)` (and of polar results): radians or degrees.
+pub fn setAngleDegrees(degrees: bool) void {
+    c.em_set_angle_degrees(@intFromBool(degrees));
+}
+
+/// Longest one `run` may take (0 = unlimited). Checked between evaluation
+/// steps, so one huge integer operation can still overrun it.
+pub fn setTimeLimitMs(ms: u32) void {
+    c.em_set_time_limit_ms(ms);
+}
+
 /// Asks a running evaluation to stop; meant to be called from a timeout thread.
 pub fn interrupt() void {
     c.em_interrupt();
@@ -197,4 +210,16 @@ test "bound symbols can be listed and read" {
 
 test "heap limit matches the memory budget" {
     try std.testing.expectEqual(memory.eigenmath_heap_bytes_host, heapLimitBytes());
+}
+
+test "runaway evaluation stops at the time limit" {
+    try fresh();
+    setTimeLimitMs(300);
+    defer setTimeLimitMs(5000);
+    var result: Result = .{};
+    run("sum(k,1,100000000,k)", &result);
+    try std.testing.expect(result.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, result.text(), "took longer") != null);
+    run("1+1", &result);
+    try std.testing.expectEqualStrings("2", result.text());
 }

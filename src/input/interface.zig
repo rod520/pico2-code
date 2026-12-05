@@ -65,14 +65,28 @@ fn noChar(_: *const Interface) ?u8 {
     return null;
 }
 
+fn noHeld(_: *const Interface) u8 {
+    return 0;
+}
+
+/// Bits of `heldModifiers`: physical Shift/Ctrl keys on a desktop keyboard.
+pub const held_shift: u8 = 1;
+pub const held_ctrl: u8 = 2;
+
 pub const Interface = struct {
     isPressedFn: *const fn (*const Interface, Key) bool,
     /// Printable ASCII typed on a physical keyboard, oldest first. Hardware
     /// without one never returns text; the calculator works from switches alone.
     takeCharFn: *const fn (*const Interface) ?u8 = noChar,
+    /// Physical modifier keys held while a switch was pressed.
+    heldModifiersFn: *const fn (*const Interface) u8 = noHeld,
 
     pub fn isPressed(self: *const Interface, key: Key) bool {
         return self.isPressedFn(self, key);
+    }
+
+    pub fn heldModifiers(self: *const Interface) u8 {
+        return self.heldModifiersFn(self);
     }
 
     pub fn takeChar(self: *const Interface) ?u8 {

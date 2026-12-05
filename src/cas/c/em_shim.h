@@ -39,6 +39,14 @@ void em_each_bound_symbol(em_symbol_fn fn, void *ctx);
 // Upper bound on bytes Eigenmath's atom blocks may allocate.
 size_t em_heap_limit_bytes(void);
 
+// Sets the angle unit used by cis(x): radians (0) or degrees (1).
+void em_set_angle_degrees(int degrees);
+
+// Longest an em_run may take, in milliseconds (0 = no limit). The core checks
+// the clock while evaluating, so a runaway expression ends with the error
+// "stopped: took too long". Single huge integer operations are not checked.
+void em_set_time_limit_ms(unsigned ms);
+
 // Asks a running evaluation to stop. Intended for another thread (a timeout).
 void em_interrupt(void);
 

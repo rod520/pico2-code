@@ -14,6 +14,7 @@ const input_sim = @import("input/sim.zig");
 const layout = @import("input/layout.zig");
 const text = @import("ui/text.zig");
 const keypad = @import("ui/keypad.zig");
+const keymap = @import("calc/keymap.zig");
 const iosevka_font = @import("iosevka_font");
 const TrueType = @import("TrueType");
 
@@ -203,6 +204,15 @@ export fn event(ev: [*c]const sapp.Event) void {
             if (ev.*.key_repeat and !repeatable) return;
             // Physical keys that map to switches. Printable characters arrive
             // as CHAR events and are typed straight into the line.
+            // Ctrl+letter on a physical keyboard presses that letter's key with CTRL.
+            const key_value: i32 = @intFromEnum(ev.*.key_code);
+            if (ev.*.modifiers & sapp.modifier_ctrl != 0 and key_value >= 'A' and key_value <= 'Z') {
+                if (keymap.alphaSwitch(std.ascii.toLower(@intCast(key_value)))) |letter_sw| {
+                    input_sim.setHeld(input_interface.held_ctrl);
+                    pressSwitch(letter_sw);
+                }
+                return;
+            }
             const sw: u8 = switch (ev.*.key_code) {
                 .ENTER, .KP_ENTER => 56,
                 .BACKSPACE => 55,
@@ -224,6 +234,10 @@ export fn event(ev: [*c]const sapp.Event) void {
                 .F10 => 15, // STO>
                 else => return,
             };
+            var held: u8 = 0;
+            if (ev.*.modifiers & sapp.modifier_shift != 0) held |= input_interface.held_shift;
+            if (ev.*.modifiers & sapp.modifier_ctrl != 0) held |= input_interface.held_ctrl;
+            input_sim.setHeld(held);
             pressSwitch(sw);
         },
         else => {},
