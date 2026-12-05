@@ -10,7 +10,7 @@ A Zig + Sokol desktop simulator and future RP2350 firmware project.
 - The desktop keypad is a visual simulator panel, not part of the LCD or native hardware UI.
 - The keypad mirrors the 60-switch CSV layout: 6 columns × 10 rows.
 - The desktop window is resizable and letterboxes the combined simulator presentation.
-- Keyboard simulation will support both physical-key mapping and clickable on-screen keys.
+- Keyboard simulation supports both typed characters / physical-key mapping and clickable on-screen keys.
 - The desktop build uses Sokol. Sokol must not leak into shared calculator or display-controller code.
 - The hardware build will later replace the simulation bus with the RP2350B parallel GPIO bus.
 
@@ -66,12 +66,71 @@ against the RP2350's 520 KiB SRAM and 8 MiB PSRAM limits in `src/memory.zig`.
 
 ## Simulator UI
 
-- The 320 × 240 LCD uses one RGB565 framebuffer.
-- The 372 × 240 side panel uses the 60-key CSV layout.
-- Iosevka Fixed is rasterized with TrueType for the LCD and key labels.
-- The LCD and keypad move together as one 692 × 240 presentation when the window scales.
-- Physical arrow keys, Enter, number keys, and operators map to logical keypad switches.
-- Mouse clicks on the side panel generate the same logical key presses as physical key events.
+- The 320 × 240 LCD uses one RGB565 framebuffer, redrawn by dirty region (status, history, edit line, soft keys, border).
+- The 372 × 240 side panel uses the 60-key CSV layout and relabels itself for the active modifier layer.
+- Iosevka Fixed is rasterized once into a glyph atlas (`src/ui/text.zig`); drawing never allocates.
+- The LCD and keypad move together as one 692 × 240 presentation when the window scales. It opens at 2×.
+- Mouse clicks on the side panel generate the same logical key presses as the keyboard, and the clicked key flashes.
+
+### Keyboard
+
+Printable characters you type go straight into the edit line. Other keys map to switches:
+
+| Key | Switch |
+|---|---|
+| Enter / Backspace / Esc | ENTER / BKSP / ESC |
+| Arrows, Home | UP, DOWN, LEFT, RIGHT, HOME |
+| F1–F4 | SEL1–SEL4 (soft keys) |
+| F5 / F6 / F7 | SHIFT / ALPHA / CTRL |
+| F8 / F9 / F10 | MENU / VARS / STO> |
+
+## REPL
+
+Type an expression and press ENTER. Plain input goes to [Eigenmath](https://github.com/georgeweigt/eigenmath) unchanged; `cas:` commands are translated first (`src/cas/commands.zig`):
+
+| Command | Eigenmath |
+|---|---|
+| `cas:simplify(e)` | `simplify(e)` |
+| `cas:diff(f, x)` | `d(f,x)` |
+| `cas:integral(f, x)` | `integral(f,x)` |
+| `cas:defint(f, x, a, b)` | `defint(f,x,a,b)` |
+| `cas:roots(p, x)`, `cas:solve(p, x)` | `roots(p,x)` |
+| `cas:nroots(p, x)` | `nroots(p,x)` |
+| `cas:taylor(f, x, n, a)` | `taylor(f,x,n,a)` (defaults: x, 5, 0) |
+| `cas:subst(e, x, v)` | `eval(e,x,v)` |
+| `cas:expand(e)` | evaluates `e` (Eigenmath expands polynomials itself) |
+| `cas:float(e)`, `cas:rationalize(e)` | same name |
+
+Where the variable is omitted it defaults to `x`. Results are 1D text for now.
+
+### Variables
+
+- `A`–`Z` are numeric registers, default 0, and are never symbolic.
+- Lowercase single letters and names that are not yet defined are CAS symbols. Only those may be the variable of a `cas:` command; `cas:diff(A^2,A)` or a variable that currently holds a value is rejected.
+- `a=3` assigns. `ANS` inserts `last`. `STO>` stores the last result: type a name (the first letter comes out capital) and press ENTER.
+- `VARS` lists variables. ENTER inserts the selected name, CTRL then BKSP clears it.
+
+### Modifiers
+
+SHIFT and ALPHA are one-shot: tap, then press a key. Tapping again cancels. CTRL is the lock key and is itself never locked: CTRL then ALPHA (or SHIFT) locks that modifier. Tap the locked key, or CTRL then it, to unlock. ESC and ON clear everything.
+
+The LCD border shows what is active: orange SHIFT, light blue ALPHA, light green CTRL. Combinations split the ring into equal clockwise segments, and locks use a thicker ring.
+
+ALPHA types a–z, SHIFT+ALPHA types A–Z (registers). ENTER with SHIFT evaluates numerically; CTRL+ENTER inserts the selected result. UP/DOWN select an earlier entry and ENTER pulls its input back into the edit line. MENU flips the soft-key page.
+
+## Tests and snapshots
+
+```sh
+zig build test
+```
+
+`src/tests.zig` is the single test root. To look at the UI without opening the simulator, render a scripted session to an image:
+
+```sh
+zig build snapshot -- out.ppm "cas:diff(x^2*sin(x),x)" "a=3" --shift
+```
+
+Each quoted argument is typed and ENTER pressed (end it with `;` to leave it unsent); `--shift`, `--alpha`, `--ctrl`, `--lock-alpha`, `--vars`, `--sto`, `--up` and `--menu` press those keys.
 
 ## Architecture planned after milestone 1
 
@@ -98,6 +157,8 @@ The ILI9342C command driver should be shared. Only the bus implementation change
 - hardware bus: emits the required 9-bit parallel transfers to the physical display.
 
 Sokol only presents the emulator framebuffer. It does not implement the ILI9342C protocol.
+
+Eigenmath's C source is vendored in `src/cas/c/` (BSD 2-Clause, see its `LICENSE`) and built with Zig's C compiler; `vendor.sh` there regenerates it from an upstream checkout. Its atom heap is capped by `MAXBLOCKS` (see `src/memory.zig`). See [Eigenmath and scripting direction](docs/eigenmath-scripting.md) for exploratory integration goals.
 
 ## Next milestone
 

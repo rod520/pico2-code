@@ -1,9 +1,8 @@
 const std = @import("std");
 const build_options = @import("build_options");
 const surface = @import("display/surface.zig");
-const spec = @import("display/spec.zig");
 const input = @import("input/interface.zig");
-const ui = @import("ui.zig");
+const Repl = @import("calc/repl.zig").Repl;
 
 pub fn main() void {
     const display_interface = if (comptime std.mem.eql(u8, build_options.mode, "sim"))
@@ -15,12 +14,15 @@ pub fn main() void {
     else
         @import("input/native.zig").interface();
 
-    display_interface.run(&input_interface, drawUiDemo);
+    app = Repl.init(std.heap.smp_allocator) catch |err|
+        std.debug.panic("calculator failed to start: {s}", .{@errorName(err)});
+
+    display_interface.run(&input_interface, runFrame);
 }
 
-var screen = ui.Screen.init();
+var app: Repl = undefined;
 
-fn drawUiDemo(display: *surface.Surface, keys: *const input.Interface) void {
-    screen.update(keys);
-    screen.draw(display);
+fn runFrame(display: *surface.Surface, keys: *const input.Interface) void {
+    app.update(keys);
+    app.draw(display);
 }

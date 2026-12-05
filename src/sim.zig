@@ -1,3 +1,4 @@
+const std = @import("std");
 const sokol = @import("sokol");
 const display = @import("display/surface.zig");
 const spec = @import("display/spec.zig");
@@ -11,13 +12,14 @@ const display_interface = @import("display/interface.zig");
 const input_interface = @import("input/interface.zig");
 const input_sim = @import("input/sim.zig");
 const layout = @import("input/layout.zig");
-const ui = @import("ui.zig");
+const text = @import("ui/text.zig");
+const keypad = @import("ui/keypad.zig");
 const iosevka_font = @import("iosevka_font");
 const TrueType = @import("TrueType");
 
 const lcd_width: f32 = spec.width;
 const lcd_height: f32 = spec.height;
-const keyboard_width: f32 = 372;
+const keyboard_width: f32 = keypad.width;
 const simulator_width: f32 = lcd_width + keyboard_width;
 const simulator_height: f32 = lcd_height;
 
@@ -26,9 +28,15 @@ const State = struct {
     pixels: []u16 = &.{},
     frameFn: *const fn (*display.Surface, *const input_interface.Interface) void = drawEmptyFrame,
     input: input_interface.Interface = input_sim.interface(),
-    keyboard_pixels: [372 * 240]u16 = undefined,
-    keyboard_focus: u8 = 1,
+    keyboard_pixels: [keypad.width * keypad.height]u16 = undefined,
+    keypad_face: ?text.Face = null,
+    /// What the keypad pixels currently show.
+    keypad_drawn: ?keypad.View = null,
+    pressed_frames: u32 = 0,
 };
+
+/// Frames a clicked key stays highlighted.
+const pressed_flash_frames = 8;
 
 fn drawEmptyFrame(surface: *display.Surface, keys: *const input_interface.Interface) void {
     _ = surface;
@@ -54,16 +62,31 @@ export fn init() void {
     };
 
     const font = TrueType.load(iosevka_font.bytes) catch @panic("invalid Iosevka Fixed font");
+    state.keypad_face = text.Face.init(std.heap.smp_allocator, &font, 14) catch @panic("cannot build keypad font");
+}
+
+/// Redraws the keypad pixels only when what they show has changed.
+fn refreshKeypad() void {
+    if (state.pressed_frames > 0) {
+        state.pressed_frames -= 1;
+        if (state.pressed_frames == 0) keypad.shared.pressed_sw = 0;
+    }
+    if (state.keypad_drawn) |drawn| {
+        if (drawn.eql(keypad.shared)) return;
+    }
+    const face = &(state.keypad_face orelse return);
     var keyboard = display.Surface.init(state.keyboard_pixels[0..]);
-    keyboard.width = 372;
-    keyboard.height = 240;
-    ui.drawKeyboard(&keyboard, &font, state.keyboard_focus);
+    keyboard.width = keypad.width;
+    keyboard.height = keypad.height;
+    keypad.draw(&keyboard, face, keypad.shared);
+    state.keypad_drawn = keypad.shared;
 }
 
 export fn frame() void {
     var surface = display.Surface.init(state.pixels);
     state.frameFn(&surface, &state.input);
     input_sim.consumeFrame();
+    refreshKeypad();
 
     sg.beginPass(.{
         .action = state.pass_action,
@@ -114,14 +137,14 @@ export fn frame() void {
     }
 
     y = 0;
-    while (y < 240) : (y += 1) {
+    while (y < keypad.height) : (y += 1) {
         var x: i32 = 0;
-        while (x < 372) {
-        const index = @as(usize, @intCast(y * 372 + x));
+        while (x < keypad.width) {
+            const index = @as(usize, @intCast(y * keypad.width + x));
             const rgb565 = state.keyboard_pixels[index];
             var end_x = x + 1;
-        while (end_x < 372) : (end_x += 1) {
-            const end_index = @as(usize, @intCast(y * 372 + end_x));
+            while (end_x < keypad.width) : (end_x += 1) {
+                const end_index = @as(usize, @intCast(y * keypad.width + end_x));
                 if (state.keyboard_pixels[end_index] != rgb565) break;
             }
 
@@ -156,99 +179,61 @@ export fn cleanup() void {
 }
 
 export fn event(ev: [*c]const sapp.Event) void {
-    if (ev.*.type == .MOUSE_DOWN and ev.*.mouse_button == .LEFT) {
-        const window_width = @as(f32, @floatFromInt(sapp.width()));
-        const window_height = @as(f32, @floatFromInt(sapp.height()));
-        const scale = @min(window_width / simulator_width, window_height / simulator_height);
-        const left = (window_width - simulator_width * scale) * 0.5;
-        const top = (window_height - simulator_height * scale) * 0.5;
-        const panel_x = (ev.*.mouse_x - left - lcd_width * scale) / scale;
-        const panel_y = (ev.*.mouse_y - top) / scale;
-        if (panel_x >= 0 and panel_x < keyboard_width) {
-            const column = @as(usize, @intFromFloat(panel_x / 62.0));
-            const row = @as(usize, @intFromFloat(panel_y / 24.0));
-            if (column < 6 and row < 10) {
-                for (layout.key_buttons) |button| {
-                    if (button.column == column + 1 and button.row == row + 1) {
-                        state.keyboard_focus = button.sw;
-                        input_sim.setKey(layout.swToKey(button.sw), true);
-
-                        const font = TrueType.load(iosevka_font.bytes) catch return;
-                        var keyboard = display.Surface.init(state.keyboard_pixels[0..]);
-                        keyboard.width = 372;
-                        keyboard.height = 240;
-                        ui.drawKeyboard(&keyboard, &font, state.keyboard_focus);
-                        return;
-                    }
-                }
-            }
-        }
+    switch (ev.*.type) {
+        .MOUSE_DOWN => {
+            if (ev.*.mouse_button != .LEFT) return;
+            const window_width = @as(f32, @floatFromInt(sapp.width()));
+            const window_height = @as(f32, @floatFromInt(sapp.height()));
+            const scale = @min(window_width / simulator_width, window_height / simulator_height);
+            const left = (window_width - simulator_width * scale) * 0.5;
+            const top = (window_height - simulator_height * scale) * 0.5;
+            const panel_x = (ev.*.mouse_x - left - lcd_width * scale) / scale;
+            const panel_y = (ev.*.mouse_y - top) / scale;
+            if (keypad.hitTest(panel_x, panel_y)) |sw| pressSwitch(sw);
+        },
+        .CHAR => {
+            const code = ev.*.char_code;
+            if (code >= 32 and code <= 126) input_sim.pushChar(@intCast(code));
+        },
+        .KEY_DOWN => {
+            const repeatable = switch (ev.*.key_code) {
+                .BACKSPACE, .LEFT, .RIGHT, .UP, .DOWN => true,
+                else => false,
+            };
+            if (ev.*.key_repeat and !repeatable) return;
+            // Physical keys that map to switches. Printable characters arrive
+            // as CHAR events and are typed straight into the line.
+            const sw: u8 = switch (ev.*.key_code) {
+                .ENTER, .KP_ENTER => 56,
+                .BACKSPACE => 55,
+                .ESCAPE => 43,
+                .HOME => 22,
+                .LEFT => 2,
+                .RIGHT => 11,
+                .UP => 1,
+                .DOWN => 12,
+                .F1 => 21,
+                .F2 => 31,
+                .F3 => 41,
+                .F4 => 51,
+                .F5 => 8, // SHIFT
+                .F6 => 7, // ALPHA
+                .F7 => 9, // CTRL
+                .F8 => 3, // MENU
+                .F9 => 23, // VARS
+                .F10 => 15, // STO>
+                else => return,
+            };
+            pressSwitch(sw);
+        },
+        else => {},
     }
+}
 
-    const key = switch (ev.*.key_code) {
-        .F1 => input_interface.Key.k1,
-        .F2 => input_interface.Key.k2,
-        .F3 => input_interface.Key.k3,
-        .F4 => input_interface.Key.k4,
-        .F5 => input_interface.Key.k5,
-        .F6 => input_interface.Key.k6,
-        .F7 => input_interface.Key.k7,
-        .F8 => input_interface.Key.k8,
-        .F9 => input_interface.Key.k9,
-        .F10 => input_interface.Key.k10,
-        .F11 => input_interface.Key.k11,
-        .F12 => input_interface.Key.k12,
-        ._1 => input_interface.Key.k14,
-        ._2 => input_interface.Key.k15,
-        ._3 => input_interface.Key.k16,
-        ._4 => input_interface.Key.k17,
-        ._5 => input_interface.Key.k18,
-        ._6 => input_interface.Key.k19,
-        ._7 => input_interface.Key.k20,
-        ._8 => input_interface.Key.k21,
-        ._9 => input_interface.Key.k22,
-        ._0 => input_interface.Key.k23,
-        .Q => input_interface.Key.k26,
-        .W => input_interface.Key.k27,
-        .E => input_interface.Key.k28,
-        .R => input_interface.Key.k29,
-        .T => input_interface.Key.k30,
-        .Y => input_interface.Key.k31,
-        .U => input_interface.Key.k32,
-        .I => input_interface.Key.k33,
-        .O => input_interface.Key.k34,
-        .P => input_interface.Key.k35,
-        .A => input_interface.Key.k38,
-        .S => input_interface.Key.k39,
-        .D => input_interface.Key.k40,
-        .F => input_interface.Key.k41,
-        .G => input_interface.Key.k42,
-        .H => input_interface.Key.k43,
-        .J => input_interface.Key.k44,
-        .K => input_interface.Key.k45,
-        .L => input_interface.Key.k46,
-        .Z => input_interface.Key.k50,
-        .X => input_interface.Key.k51,
-        .C => input_interface.Key.k52,
-        .V => input_interface.Key.k53,
-        .B => input_interface.Key.k54,
-        .N => input_interface.Key.k55,
-        .M => input_interface.Key.k56,
-        .COMMA => input_interface.Key.k57,
-        .PERIOD => input_interface.Key.k58,
-        .SLASH => input_interface.Key.k59,
-        .BACKSPACE => input_interface.Key.k36,
-        .TAB => input_interface.Key.k25,
-        .RIGHT => input_interface.Key.k11,
-        .LEFT => input_interface.Key.k2,
-        .DOWN => input_interface.Key.k12,
-        .UP => input_interface.Key.k1,
-        .ENTER, .KP_ENTER => input_interface.Key.k56,
-        else => return,
-    };
-    if (ev.*.type == .KEY_DOWN and !ev.*.key_repeat) {
-        input_sim.setKey(key, true);
-    }
+fn pressSwitch(sw: u8) void {
+    input_sim.setKey(layout.swToKey(sw), true);
+    keypad.shared.pressed_sw = sw;
+    state.pressed_frames = pressed_flash_frames;
 }
 
 pub fn interface() display_interface.Interface {
@@ -268,8 +253,8 @@ fn run(
         .frame_cb = frame,
         .cleanup_cb = cleanup,
         .event_cb = event,
-        .width = @as(i32, @intFromFloat(simulator_width)),
-        .height = 240,
+        .width = @as(i32, @intFromFloat(simulator_width)) * 2,
+        .height = 240 * 2,
         .window_title = "Calculator Simulator — 320 × 240 + Keyboard",
         .high_dpi = false,
         .icon = .{ .sokol_default = true },

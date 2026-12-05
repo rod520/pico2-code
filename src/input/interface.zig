@@ -61,11 +61,22 @@ pub const Key = enum(u8) {
     k60 = 60,
 };
 
+fn noChar(_: *const Interface) ?u8 {
+    return null;
+}
+
 pub const Interface = struct {
     isPressedFn: *const fn (*const Interface, Key) bool,
+    /// Printable ASCII typed on a physical keyboard, oldest first. Hardware
+    /// without one never returns text; the calculator works from switches alone.
+    takeCharFn: *const fn (*const Interface) ?u8 = noChar,
 
     pub fn isPressed(self: *const Interface, key: Key) bool {
         return self.isPressedFn(self, key);
+    }
+
+    pub fn takeChar(self: *const Interface) ?u8 {
+        return self.takeCharFn(self);
     }
 };
 

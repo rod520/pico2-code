@@ -60,3 +60,15 @@ The desktop-only visual representation of the 60 physical calculator switches.
 
 **Switch**:
 A numbered physical calculator key, identified by SW1 through SW60.
+
+**Modifier**:
+A one-shot or locked state (SHIFT, ALPHA, CTRL) that selects which Layer the next Key uses.
+
+**Layer**:
+One of the meanings a Key can have, chosen by the active Modifiers (base, shift, alpha, shift+alpha, ctrl).
+
+**Register**:
+A capital single-letter variable (A–Z) that always holds a number, default 0. Only lowercase single letters and not-yet-defined names are CAS symbols.
+
+**CAS Command**:
+A `cas:name(args)` input that is translated to Eigenmath before evaluation.
