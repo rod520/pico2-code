@@ -1,0 +1,86 @@
+docs/eigenmath-scripting.md
+  s_218401c09320ba::t_a9006053d52da5 1-20
+  s_218401c09320ba::t_9899013e769761 21-23
+  s_218401c09320ba::t_c4aa502e976887 24-32
+build.zig
+  s_9ce9121fa45c08::t_3f8d3eb02ed659 3-21,50,66,96-104,106-122,124-127
+src/calc/editor.zig
+  s_9ce9121fa45c08::t_b7c3b04d397ea4 1-175
+src/calc/history.zig
+  s_9ce9121fa45c08::t_40e06a2f674b4f 1-91
+src/calc/keymap.zig
+  s_9ce9121fa45c08::t_1ff99845475b5c 1-294
+src/calc/modifiers.zig
+  s_9ce9121fa45c08::t_f9ad1d360d6636 1-163
+src/calc/repl.zig
+  s_9ce9121fa45c08::t_30fb1e851e21a6 1-1062
+src/cas/c/LICENSE
+  s_9ce9121fa45c08::t_7a666caf3d10ec 1-25
+src/cas/c/eigenmath_core.c
+  s_9ce9121fa45c08::t_67c2c9db222fb6 1-19105
+src/cas/c/em_shim.c
+  s_9ce9121fa45c08::t_0a8e387ce46ce6 1-220
+src/cas/c/em_shim.h
+  s_9ce9121fa45c08::t_81c597d3ca04cd 1-45
+src/cas/c/vendor.sh
+  s_9ce9121fa45c08::t_f04d35d7e8ed4f 1-30
+src/cas/commands.zig
+  s_9ce9121fa45c08::t_0833b9c5fd9c80 1-275
+src/cas/eigenmath.zig
+  s_9ce9121fa45c08::t_c07950c3b0fe27 1-200
+src/input/interface.zig
+  s_9ce9121fa45c08::t_c7e4622ce7a174 64-67,70-72,77-80
+src/input/sim.zig
+  s_9ce9121fa45c08::t_8896d594d12457 5-9,11,18-25,30-35
+src/memory.zig
+  s_9ce9121fa45c08::t_599c27b1161dbd 8-21,25-29
+src/tests.zig
+  s_9ce9121fa45c08::t_c4400daf803a72 1-19
+src/ui/frame.zig
+  s_9ce9121fa45c08::t_3b3555ffb3207a 1-144
+src/ui/keypad.zig
+  s_9ce9121fa45c08::t_782a0cd2bbfff1 1-152
+src/ui/text.zig
+  s_9ce9121fa45c08::t_fb137013c017a7 1-154
+CONTEXT.md
+  s_9ce9121fa45c08::t_f23cceea4c0b31 63-74
+README.md
+  s_9ce9121fa45c08::t_3b863619cf1648 13,69-133,161-162
+src/main.zig
+  s_9ce9121fa45c08::t_48eba1689abb59 5,17-20,23,25-27
+src/sim.zig
+  s_9ce9121fa45c08::t_ba19e84f0007c5 1,15-16,22,31-35,38-40,65-77,79-82,89,140,142-143,146-147,182-229,231,233-236,256-257
+src/snapshot.zig
+  s_9ce9121fa45c08::t_18a0bb064a39d3 1-92
+src/ui.zig
+  s_9ce9121fa45c08::t_d3b54afee57615 1-4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "19171c5f98babef99e86ac35759291646c677123",
+  "prompts": {},
+  "humans": {
+    "h_7ffaac8f5937a6": {
+      "author": "rod520 <rodriguesorlen@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_218401c09320ba": {
+      "agent_id": {
+        "tool": "github-copilot-cli",
+        "id": "87acd2ab-6371-4926-9f86-54af6bfbe0db",
+        "model": "unknown"
+      },
+      "human_author": "rod520 <rodriguesorlen@gmail.com>"
+    },
+    "s_9ce9121fa45c08": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "58be86f8-d435-4a2c-8779-5134cab85bec",
+        "model": "unknown"
+      },
+      "human_author": "rod520 <rodriguesorlen@gmail.com>"
+    }
+  }
+}
