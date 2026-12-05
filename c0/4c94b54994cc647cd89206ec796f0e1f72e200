@@ -1,0 +1,58 @@
+src/calc/keymap.zig
+  s_9ce9121fa45c08::t_f030c8e626bd9e 11-28,48-52,100-107,110-145,177,182-183,208,210-214,230-231,247-256,335-366,387-390
+src/cas/c/eigenmath_core.c
+  s_9ce9121fa45c08::t_11c3ad2ae09f66 360,1987
+src/cas/c/em_shim.c
+  s_9ce9121fa45c08::t_19e9e63650993a 6-32,124-139,147,190-191,195-202
+src/cas/c/em_shim.h
+  s_9ce9121fa45c08::t_be3c5ba1da91b8 42-49
+src/cas/c/vendor.sh
+  s_9ce9121fa45c08::t_04f81706206ce1 10-11,30-31
+src/cas/commands.zig
+  s_9ce9121fa45c08::t_b3dd6c5f0606eb 71-99,122-124,171-207,299-303,343,348-359
+src/tests.zig
+  s_9ce9121fa45c08::t_4c465dd7200ab9 11-12
+.gitignore
+  s_9ce9121fa45c08::t_cd168688725190 5
+README.md
+  s_9ce9121fa45c08::t_9496671bc8ced4 97-98,111,120-133
+src/calc/editor.zig
+  s_9ce9121fa45c08::t_09cdf1c899bc55 7-14,21-30,40-133,135-143,156-157,159,164,166-167,169,178-182,184,189,194,199,203-204,206-207,211,217-218,222,231-233,321-398
+src/calc/repl.zig
+  s_9ce9121fa45c08::t_ff4a8b824e1da4 11-12,35,83-85,95-103,142,145-153,178-179,183,201-203,205,222-223,230-233,242-244,264,294-297,345-352,354,361,365,369-388,393-394,396,400-401,416,418-425,428-452,455-457,460-479,482-500,502-506,508-513,518-522,525-593,680-685,727-728,730-734,783-798,808-815,894-948,1010,1020-1028,1095-1096,1150-1153,1158-1159,1161-1163,1166,1189,1198,1200-1203,1205-1207,1215-1226,1229-1240,1242-1267,1368-1474
+src/cas/eigenmath.zig
+  s_9ce9121fa45c08::t_d509c47cd50fa8 23-24,130-140,214-225
+src/cas/polar.zig
+  s_9ce9121fa45c08::t_9546410767546e 1-78
+src/cas/solve.zig
+  s_9ce9121fa45c08::t_fdd4dba682ab10 1-743
+src/input/interface.zig
+  s_9ce9121fa45c08::t_89661d35bbfaef 68-75,81-82,88-91
+src/input/sim.zig
+  s_9ce9121fa45c08::t_08797091f0f665 11,26-35,48
+src/sim.zig
+  s_9ce9121fa45c08::t_5dca2eeac6292e 17,207-215,237-240
+src/ui/text.zig
+  s_9ce9121fa45c08::t_f9457dccd1836a 13-18,107-136,144-151,199-216
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c04c94b54994cc647cd89206ec796f0e1f72e200",
+  "prompts": {},
+  "humans": {
+    "h_7ffaac8f5937a6": {
+      "author": "rod520 <rodriguesorlen@gmail.com>"
+    }
+  },
+  "sessions": {
+    "s_9ce9121fa45c08": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "58be86f8-d435-4a2c-8779-5134cab85bec",
+        "model": "unknown"
+      },
+      "human_author": "rod520 <rodriguesorlen@gmail.com>"
+    }
+  }
+}
